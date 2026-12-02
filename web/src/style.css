@@ -7,9 +7,24 @@ body { font-family: system-ui, sans-serif; overflow: hidden; }
 }
 .loading strong { font-size: 1.4rem; }
 .loading span { color: #6b6680; }
+.status-bar {
+  position: fixed; z-index: 10; right: 12px; bottom: 12px;
+  display: flex; align-items: center; gap: 6px;
+}
 .status {
-  position: fixed; z-index: 10; right: 12px; bottom: 12px; padding: 6px 10px;
+  padding: 6px 10px;
   border: 1px solid #d9d6e8; border-radius: 8px; background: rgb(255 255 255 / 92%);
   color: #5a556d; font-size: 12px; box-shadow: 0 2px 8px rgb(36 31 53 / 12%);
   pointer-events: none;
+}
+.autofit-toggle {
+  padding: 6px 10px;
+  border: 1px solid #d9d6e8; border-radius: 8px; background: rgb(255 255 255 / 92%);
+  color: #5a556d; font-size: 12px; cursor: pointer;
+  box-shadow: 0 2px 8px rgb(36 31 53 / 12%);
+}
+.autofit-toggle.is-on {
+  border-color: #b2f2bb;
+  background: rgb(235 251 238 / 95%);
+  color: #2b8a3e;
 }

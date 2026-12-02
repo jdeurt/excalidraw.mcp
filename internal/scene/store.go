@@ -69,40 +69,42 @@ func (s *Store) Add(elements []Element, expected *uint64, source string) (Snapsh
 			}
 		}
 		for i, element := range elements {
-			normalized, err := normalizeElement(element)
+			items, err := expandElement(element)
 			if err != nil {
 				return Scene{}, fmt.Errorf("element %d: %w", i, err)
 			}
-			id := normalized["id"].(string)
-			if _, exists := existing[id]; exists {
-				return Scene{}, fmt.Errorf("element %d: duplicate id %q", i, id)
+			for _, item := range items {
+				id := item["id"].(string)
+				if _, exists := existing[id]; exists {
+					return Scene{}, fmt.Errorf("element %d: duplicate id %q", i, id)
+				}
+				existing[id] = struct{}{}
+				next.Elements = append(next.Elements, item)
 			}
-			existing[id] = struct{}{}
-			next.Elements = append(next.Elements, normalized)
 		}
+		syncSceneBindings(next.Elements)
 		return next, nil
 	})
 }
 
 func (s *Store) Update(patches []Patch, expected *uint64, source string) (Snapshot, error) {
 	return s.mutate(expected, source, func(next Scene) (Scene, error) {
-		byID := make(map[string]int, len(next.Elements))
-		for i, element := range next.Elements {
-			if id, ok := element["id"].(string); ok {
-				byID[id] = i
-			}
-		}
 		for i, patch := range patches {
-			index, exists := byID[patch.ID]
-			if !exists {
+			index := findElementIndex(next.Elements, patch.ID)
+			if index < 0 {
 				return Scene{}, fmt.Errorf("patch %d: element %q not found", i, patch.ID)
 			}
 			updated := cloneMap(next.Elements[index])
+			rawLabel, hasLabel := patch.Changes["label"]
 			for key, value := range patch.Changes {
-				if key != "id" {
+				if key != "id" && key != "label" {
 					updated[key] = cloneValue(value)
 				}
 			}
+			if stringField(updated, "type") == "text" {
+				refreshPatchedTextFields(updated, patch.Changes)
+			}
+			normalizeArrowShorthandBindings(updated)
 			updated["version"] = number(updated["version"], 1) + 1
 			updated["versionNonce"] = float64(randomPositiveInt())
 			normalized, err := normalizeElement(updated)
@@ -110,7 +112,13 @@ func (s *Store) Update(patches []Patch, expected *uint64, source string) (Snapsh
 				return Scene{}, fmt.Errorf("patch %d: %w", i, err)
 			}
 			next.Elements[index] = normalized
+			if hasLabel {
+				if err := applyLabelPatch(&next, index, rawLabel); err != nil {
+					return Scene{}, fmt.Errorf("patch %d: %w", i, err)
+				}
+			}
 		}
+		syncSceneBindings(next.Elements)
 		return next, nil
 	})
 }
@@ -121,22 +129,164 @@ func (s *Store) Delete(ids []string, expected *uint64, source string) (Snapshot,
 		for _, id := range ids {
 			remove[id] = struct{}{}
 		}
+		foundRequested := 0
+		for _, element := range next.Elements {
+			id, _ := element["id"].(string)
+			if _, requested := remove[id]; requested {
+				foundRequested++
+			}
+		}
+		if foundRequested != len(remove) {
+			return Scene{}, fmt.Errorf("one or more element IDs were not found")
+		}
+		// Cascade-delete bound text elements owned by deleted shapes or arrows.
+		for _, element := range next.Elements {
+			if containerID := stringField(element, "containerId"); containerID != "" {
+				if _, deletedParent := remove[containerID]; deletedParent {
+					if id := stringField(element, "id"); id != "" {
+						remove[id] = struct{}{}
+					}
+				}
+			}
+		}
 		kept := make([]Element, 0, len(next.Elements))
-		found := 0
 		for _, element := range next.Elements {
 			id, _ := element["id"].(string)
 			if _, deleted := remove[id]; deleted {
-				found++
 				continue
 			}
+			pruneDeletedBindings(element, remove)
 			kept = append(kept, element)
-		}
-		if found != len(remove) {
-			return Scene{}, fmt.Errorf("one or more element IDs were not found")
 		}
 		next.Elements = kept
 		return next, nil
 	})
+}
+
+func findElementIndex(elements []Element, id string) int {
+	for i, element := range elements {
+		if stringField(element, "id") == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func refreshPatchedTextFields(updated Element, changes map[string]any) {
+	_, changedText := changes["text"]
+	_, changedSize := changes["fontSize"]
+	_, changedLineHeight := changes["lineHeight"]
+	if !changedText && !changedSize && !changedLineHeight {
+		return
+	}
+	if changedText {
+		if _, explicitOriginal := changes["originalText"]; !explicitOriginal {
+			updated["originalText"] = stringField(updated, "text")
+		}
+	}
+	if _, explicitWidth := changes["width"]; !explicitWidth {
+		delete(updated, "width")
+	}
+	if _, explicitHeight := changes["height"]; !explicitHeight {
+		delete(updated, "height")
+	}
+}
+
+func applyLabelPatch(next *Scene, parentIndex int, rawLabel any) error {
+	parent := next.Elements[parentIndex]
+	parentID := stringField(parent, "id")
+	parentType := stringField(parent, "type")
+	if !supportsLabel(parentType) {
+		return fmt.Errorf("type %q does not support label", parentType)
+	}
+	existingIndex := findBoundTextIndex(next.Elements, parentID)
+	if rawLabel == nil {
+		if existingIndex >= 0 {
+			labelID := stringField(next.Elements[existingIndex], "id")
+			next.Elements = append(next.Elements[:existingIndex], next.Elements[existingIndex+1:]...)
+			removeBoundElement(parent, labelID)
+		}
+		return nil
+	}
+	spec, ok, err := parseLabelSpec(rawLabel)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if existingIndex >= 0 {
+			labelID := stringField(next.Elements[existingIndex], "id")
+			next.Elements = append(next.Elements[:existingIndex], next.Elements[existingIndex+1:]...)
+			removeBoundElement(parent, labelID)
+		}
+		return nil
+	}
+	if existingIndex >= 0 {
+		labelElement := cloneMap(next.Elements[existingIndex])
+		labelElement["text"] = spec.text
+		labelElement["originalText"] = spec.text
+		if spec.hasFontSize {
+			labelElement["fontSize"] = spec.fontSize
+		}
+		if spec.hasFontFamily {
+			labelElement["fontFamily"] = spec.fontFamily
+		}
+		if spec.strokeColor != "" {
+			labelElement["strokeColor"] = spec.strokeColor
+		}
+		if spec.textAlign != "" {
+			labelElement["textAlign"] = spec.textAlign
+		}
+		if spec.verticalAlign != "" {
+			labelElement["verticalAlign"] = spec.verticalAlign
+		}
+		delete(labelElement, "width")
+		delete(labelElement, "height")
+		labelElement["version"] = number(labelElement["version"], 1) + 1
+		labelElement["versionNonce"] = float64(randomPositiveInt())
+		normalizedLabel, err := normalizeElement(labelElement)
+		if err != nil {
+			return err
+		}
+		next.Elements[existingIndex] = normalizedLabel
+		return nil
+	}
+	labelElement, err := buildBoundTextElement(parent, spec)
+	if err != nil {
+		return err
+	}
+	labelID := stringField(labelElement, "id")
+	if findElementIndex(next.Elements, labelID) >= 0 {
+		return fmt.Errorf("duplicate id %q", labelID)
+	}
+	appendBoundElement(parent, labelID, "text")
+	next.Elements = append(next.Elements, labelElement)
+	return nil
+}
+
+func pruneDeletedBindings(element Element, removed map[string]struct{}) {
+	if bound, ok := element["boundElements"].([]any); ok && len(bound) > 0 {
+		kept := make([]any, 0, len(bound))
+		for _, item := range bound {
+			if m, ok := item.(map[string]any); ok {
+				if _, deleted := removed[stringField(m, "id")]; deleted {
+					continue
+				}
+			}
+			kept = append(kept, item)
+		}
+		if len(kept) == 0 {
+			element["boundElements"] = nil
+		} else {
+			element["boundElements"] = kept
+		}
+	}
+	for _, key := range []string{"startBinding", "endBinding"} {
+		if binding, ok := element[key].(map[string]any); ok {
+			if _, deleted := removed[stringField(binding, "elementId")]; deleted {
+				element[key] = nil
+			}
+		}
+	}
 }
 
 func (s *Store) Clear(expected *uint64, source string) (Snapshot, error) {

@@ -59,6 +59,12 @@ func Register(server *mcp.Server, store *scene.Store, browserURL string) {
 	additive := false
 
 	mcp.AddTool(server, &mcp.Tool{
+		Name:        "read_me",
+		Title:       "Excalidraw schema & drawing cheat sheet",
+		Description: "Return the Excalidraw element format, bound label and arrow binding syntax, color palette, sizing rules, and update/delete guidance. Call once before drawing.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &closed},
+	}, s.readMe)
+	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_scene",
 		Title:       "Get Excalidraw scene",
 		Description: "Return the complete current Excalidraw scene, its revision, and the local browser editor URL. Use element IDs from this result for later updates or deletes.",
@@ -79,19 +85,19 @@ func Register(server *mcp.Server, store *scene.Store, browserURL string) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "add_elements",
 		Title:       "Add Excalidraw elements",
-		Description: "Append rectangle, diamond, ellipse, text, line, arrow, freedraw, frame, magicframe, embeddable, or image elements. Only type is required; IDs and standard Excalidraw fields are generated.",
+		Description: "Append rectangle, diamond, ellipse, text, line, arrow, freedraw, frame, magicframe, embeddable, or image elements. Prefer label: { text, fontSize? } on shapes and arrows for bound text, and start/end: { id, fixedPoint? } on arrows. Call read_me first for schema and layout guidance.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &additive, OpenWorldHint: &closed},
 	}, s.add)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "update_elements",
 		Title:       "Update Excalidraw elements",
-		Description: "Merge field changes into existing elements by ID. Element versions are advanced automatically. Use get_scene first when editing a scene that may be open in the browser.",
+		Description: "Merge field changes into existing elements using patches: [{ id, changes }]. Updating text or label refreshes text dimensions automatically; setting label to null removes a bound label. Use get_scene first when editing a scene open in the browser.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, s.update)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delete_elements",
 		Title:       "Delete Excalidraw elements",
-		Description: "Remove elements by ID from the scene. The call is atomic and fails if any requested ID does not exist.",
+		Description: "Remove elements by ID from the scene atomically. Cascade-deletes bound labels owned by deleted shapes or arrows and cleans up dangling bindings.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: &closed, IdempotentHint: false},
 	}, s.delete)
 	mcp.AddTool(server, &mcp.Tool{

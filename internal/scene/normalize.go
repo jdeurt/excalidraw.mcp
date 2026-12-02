@@ -9,7 +9,6 @@ import (
 	"math"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 var supportedTypes = map[string]bool{
@@ -34,19 +33,24 @@ func normalizeScene(in Scene) (Scene, error) {
 	if out.Files == nil {
 		out.Files = map[string]any{}
 	}
+	expanded := make([]Element, 0, len(out.Elements))
 	seen := make(map[string]struct{}, len(out.Elements))
 	for i, element := range out.Elements {
-		normalized, err := normalizeElement(element)
+		items, err := expandElement(element)
 		if err != nil {
 			return Scene{}, fmt.Errorf("element %d: %w", i, err)
 		}
-		id := normalized["id"].(string)
-		if _, exists := seen[id]; exists {
-			return Scene{}, fmt.Errorf("element %d: duplicate id %q", i, id)
+		for _, item := range items {
+			id := item["id"].(string)
+			if _, exists := seen[id]; exists {
+				return Scene{}, fmt.Errorf("element %d: duplicate id %q", i, id)
+			}
+			seen[id] = struct{}{}
+			expanded = append(expanded, item)
 		}
-		seen[id] = struct{}{}
-		out.Elements[i] = normalized
 	}
+	syncSceneBindings(expanded)
+	out.Elements = expanded
 	return out, nil
 }
 
@@ -113,16 +117,14 @@ func normalizeText(out Element) {
 	setDefault(out, "autoResize", true)
 	setDefault(out, "lineHeight", float64(1.25))
 	fontSize := number(out["fontSize"], 20)
-	lines := strings.Split(text, "\n")
-	maxRunes := 1
-	for _, line := range lines {
-		maxRunes = max(maxRunes, utf8.RuneCountInString(line))
-	}
-	setDefault(out, "width", math.Max(20, float64(maxRunes)*fontSize*0.6))
-	setDefault(out, "height", math.Max(fontSize*1.25, float64(len(lines))*fontSize*1.25))
+	lineHeight := number(out["lineHeight"], 1.25)
+	width, height := estimateTextDimensions(text, fontSize, lineHeight)
+	setDefault(out, "width", width)
+	setDefault(out, "height", height)
 }
 
 func normalizeLinear(out Element, typeName string) {
+	normalizeArrowShorthandBindings(out)
 	setDefault(out, "points", []any{[]any{float64(0), float64(0)}, []any{float64(120), float64(0)}})
 	setDefault(out, "lastCommittedPoint", nil)
 	setDefault(out, "startBinding", nil)
@@ -134,8 +136,9 @@ func normalizeLinear(out Element, typeName string) {
 		setDefault(out, "endArrowhead", nil)
 	}
 	setDefault(out, "elbowed", false)
-	setDefault(out, "width", float64(120))
-	setDefault(out, "height", float64(0))
+	width, height := pointsDimensions(parsePoints(out["points"]))
+	setDefault(out, "width", width)
+	setDefault(out, "height", height)
 }
 
 func normalizeFreedraw(out Element) {
